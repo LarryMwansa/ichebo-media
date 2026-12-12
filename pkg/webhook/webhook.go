@@ -28,18 +28,44 @@ type QualityVariant struct {
 	URL  string `json:"url"`
 }
 
-// Client sends webhook notifications to the Django backend.
-type Client struct {
-	webhookURL string
-	apiKey     string
-	httpClient *http.Client
+// StreamStartPayload is sent to Django when MediaMTX signals a broadcast has
+// started — POST {webhookURL}/media/callbacks/start/. hls_url is the live
+// playback URL for this stream's session.
+type StreamStartPayload struct {
+	StreamKey string `json:"stream_key"`
+	RecordID  string `json:"record_id"`
+	HLSURL    string `json:"hls_url"`
 }
 
-func NewClient(webhookURL, apiKey string) *Client {
+// StreamEndPayload is sent to Django when a broadcast ends — POST
+// {webhookURL}/media/callbacks/end/.
+type StreamEndPayload struct {
+	StreamKey string `json:"stream_key"`
+	RecordID  string `json:"record_id"`
+}
+
+// Client sends webhook notifications to the Django backend.
+type Client struct {
+	webhookURL   string
+	callbackPath string // path for transcode/archive completion notices
+	apiKey       string
+	httpClient   *http.Client
+}
+
+// NewClient builds a webhook Client. callbackPath is the path appended to
+// webhookURL for transcode/archive completion notices — configurable via
+// MEDIA_DJANGO_CALLBACK_PATH (see pkg/config); omit it, or pass "", to keep
+// the default "/media/callbacks/transcode/".
+func NewClient(webhookURL, apiKey string, callbackPath ...string) *Client {
+	path := "/media/callbacks/transcode/"
+	if len(callbackPath) > 0 && callbackPath[0] != "" {
+		path = callbackPath[0]
+	}
 	return &Client{
-		webhookURL: webhookURL,
-		apiKey:     apiKey,
-		httpClient: &http.Client{Timeout: 15 * time.Second},
+		webhookURL:   webhookURL,
+		callbackPath: path,
+		apiKey:       apiKey,
+		httpClient:   &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
@@ -48,19 +74,45 @@ func (c *Client) NotifyTranscodeComplete(payload TranscodeCompletePayload) error
 	if c.webhookURL == "" {
 		return nil // local dev — no Django to notify
 	}
-
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("webhook: marshal payload: %w", err)
 	}
+	return c.postWithRetry(c.webhookURL+c.callbackPath, body)
+}
 
+// NotifyStreamStart POSTs the broadcast-start notice to Django with retry/backoff.
+func (c *Client) NotifyStreamStart(payload StreamStartPayload) error {
+	if c.webhookURL == "" {
+		return nil
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("webhook: marshal payload: %w", err)
+	}
+	return c.postWithRetry(c.webhookURL+"/media/callbacks/start/", body)
+}
+
+// NotifyStreamEnd POSTs the broadcast-end notice to Django with retry/backoff.
+func (c *Client) NotifyStreamEnd(payload StreamEndPayload) error {
+	if c.webhookURL == "" {
+		return nil
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("webhook: marshal payload: %w", err)
+	}
+	return c.postWithRetry(c.webhookURL+"/media/callbacks/end/", body)
+}
+
+func (c *Client) postWithRetry(url string, body []byte) error {
 	delays := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}
 	var lastErr error
 	for attempt := 0; attempt <= len(delays); attempt++ {
 		if attempt > 0 {
 			time.Sleep(delays[attempt-1])
 		}
-		if err := c.doPost(body); err != nil {
+		if err := c.doPost(url, body); err != nil {
 			lastErr = err
 			continue
 		}
@@ -69,8 +121,8 @@ func (c *Client) NotifyTranscodeComplete(payload TranscodeCompletePayload) error
 	return fmt.Errorf("webhook: all retries exhausted: %w", lastErr)
 }
 
-func (c *Client) doPost(body []byte) error {
-	req, err := http.NewRequest(http.MethodPost, c.webhookURL+"/api/media/transcode-complete/", bytes.NewReader(body))
+func (c *Client) doPost(url string, body []byte) error {
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

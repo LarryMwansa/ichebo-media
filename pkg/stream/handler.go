@@ -2,18 +2,22 @@ package stream
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
+
+	"github.com/ichebo/media/pkg/webhook"
 )
 
 // Handler exposes the stream lifecycle endpoints called by MediaMTX on-publish
 // and on-publish-done hooks.
 type Handler struct {
-	registry *Registry
-	archiver *Archiver
+	registry   *Registry
+	archiver   *Archiver
+	webhookCli *webhook.Client
 }
 
-func NewHandler(registry *Registry, archiver *Archiver) *Handler {
-	return &Handler{registry: registry, archiver: archiver}
+func NewHandler(registry *Registry, archiver *Archiver, webhookCli *webhook.Client) *Handler {
+	return &Handler{registry: registry, archiver: archiver, webhookCli: webhookCli}
 }
 
 // StartRequest is the body sent by MediaMTX (or Django) when a broadcast begins.
@@ -54,6 +58,18 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.webhookCli != nil {
+		go func() {
+			if err := h.webhookCli.NotifyStreamStart(webhook.StreamStartPayload{
+				StreamKey: session.StreamKey,
+				RecordID:  session.RecordID,
+				HLSURL:    session.HLSBaseURL,
+			}); err != nil {
+				log.Printf("[stream] start webhook notify failed for %s: %v", session.StreamKey, err)
+			}
+		}()
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(sessionResponse{
@@ -81,6 +97,17 @@ func (h *Handler) End(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
+	}
+
+	if h.webhookCli != nil {
+		go func() {
+			if err := h.webhookCli.NotifyStreamEnd(webhook.StreamEndPayload{
+				StreamKey: session.StreamKey,
+				RecordID:  session.RecordID,
+			}); err != nil {
+				log.Printf("[stream] end webhook notify failed for %s: %v", session.StreamKey, err)
+			}
+		}()
 	}
 
 	// Fire archive compilation in the background — do not block the response.

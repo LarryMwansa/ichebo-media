@@ -32,7 +32,7 @@ func withCORS(allowedOriginsStr string, next http.HandlerFunc) http.HandlerFunc 
 	for i := range origins {
 		origins[i] = strings.TrimSpace(origins[i])
 	}
-	
+
 	return func(w http.ResponseWriter, r *http.Request) {
 		reqOrigin := r.Header.Get("Origin")
 		allowed := ""
@@ -45,7 +45,7 @@ func withCORS(allowedOriginsStr string, next http.HandlerFunc) http.HandlerFunc 
 		if allowed == "" && len(origins) > 0 {
 			allowed = origins[0] // Fallback
 		}
-		
+
 		w.Header().Set("Access-Control-Allow-Origin", allowed)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Chunk-Checksum")
@@ -110,13 +110,13 @@ func main() {
 	// ── Webhook client ───────────────────────────────────────────────────────
 	var webhookClient *webhook.Client
 	if cfg.DjangoWebhookURL != "" {
-		webhookClient = webhook.NewClient(cfg.DjangoWebhookURL, cfg.DjangoAPIKey)
+		webhookClient = webhook.NewClient(cfg.DjangoWebhookURL, cfg.DjangoAPIKey, cfg.DjangoCallbackPath)
 	}
 
 	// ── Stream session registry + archiver ──────────────────────────────────
 	streamRegistry := stream.NewRegistry()
 	streamArchiver := stream.NewArchiver(deliveryStore, cfg.FFmpegPath, cfg.TempDir, webhookClient)
-	streamHandler := stream.NewHandler(streamRegistry, streamArchiver)
+	streamHandler := stream.NewHandler(streamRegistry, streamArchiver, webhookClient)
 
 	// ── Upload registry ──────────────────────────────────────────────────────
 	registry := upload.NewRegistry()
