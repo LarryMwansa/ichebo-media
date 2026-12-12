@@ -224,7 +224,11 @@ func main() {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/health", health.Handler)
-	mux.HandleFunc("/engine/status", requireAPIKey(cfg.DjangoAPIKey, transcode.EngineStatusHandler(queue, cfg.WorkerCount)))
+	storageMode := "s3"
+	if cfg.LocalMode {
+		storageMode = "local"
+	}
+	mux.HandleFunc("/engine/status", requireAPIKey(cfg.DjangoAPIKey, transcode.EngineStatusHandler(queue, cfg.WorkerCount, config.FFmpegAvailable(cfg.FFmpegPath), storageMode)))
 
 	// Upload portal — the browser-facing upload page served at /upload.
 	// Not wrapped in requireAPIKey: a browser navigation to this page cannot

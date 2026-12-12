@@ -97,16 +97,25 @@ func (h *Handler) JobStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 type StatusResponse struct {
-	QueueDepth    int `json:"queue_depth"`
-	ActiveWorkers int `json:"active_workers"`
+	QueueDepth      int    `json:"queue_depth"`
+	ActiveWorkers   int    `json:"active_workers"`
+	FFmpegAvailable bool   `json:"ffmpeg_available"`
+	StorageMode     string `json:"storage_mode"`
+	FailedJobsLast  int    `json:"failed_jobs_last_24h"`
 }
 
-func EngineStatusHandler(queue *Queue, workerCount int) http.HandlerFunc {
+// EngineStatusHandler reports queue depth, worker count, ffmpeg availability,
+// the configured storage mode ("local" or "s3") and the number of jobs that
+// failed in the last 24 hours. No secrets are included in the response.
+func EngineStatusHandler(queue *Queue, workerCount int, ffmpegAvailable bool, storageMode string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(StatusResponse{
-			QueueDepth:    len(queue.ch),
-			ActiveWorkers: workerCount,
+			QueueDepth:      len(queue.ch),
+			ActiveWorkers:   workerCount,
+			FFmpegAvailable: ffmpegAvailable,
+			StorageMode:     storageMode,
+			FailedJobsLast:  queue.FailedSince(time.Now().Add(-24 * time.Hour)),
 		})
 	}
 }

@@ -172,3 +172,19 @@ func (q *Queue) Get(id string) (*Job, error) {
 func (q *Queue) Chan() <-chan *Job {
 	return q.ch
 }
+
+// FailedSince counts jobs that failed (CompletedAt set, Status failed) at or
+// after the given time.
+func (q *Queue) FailedSince(since time.Time) int {
+	q.mu.RLock()
+	defer q.mu.RUnlock()
+	count := 0
+	for _, j := range q.jobs {
+		j.mu.Lock()
+		if j.Status == StatusFailed && j.CompletedAt != nil && !j.CompletedAt.Before(since) {
+			count++
+		}
+		j.mu.Unlock()
+	}
+	return count
+}

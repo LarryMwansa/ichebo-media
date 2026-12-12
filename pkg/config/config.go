@@ -152,12 +152,14 @@ func (c *Config) Validate() error {
 	// Outside local dev mode, a missing ffmpeg must stop the server, not
 	// silently fall back to the stub transcode path (that stub is a local-mode
 	// convenience only — see transcode.WorkerPool.process).
-	if !c.LocalMode && !ffmpegAvailable(c.FFmpegPath) {
+	if !c.LocalMode && !FFmpegAvailable(c.FFmpegPath) {
 		return fmt.Errorf("ffmpeg not found at %q — required outside local mode", c.FFmpegPath)
 	}
 	return nil
 }
 
-func ffmpegAvailable(path string) bool {
+// FFmpegAvailable reports whether the ffmpeg binary at path can be invoked.
+// Exported so callers (e.g. the /engine/status handler) can report it too.
+func FFmpegAvailable(path string) bool {
 	return exec.Command(path, "-version").Run() == nil
 }
