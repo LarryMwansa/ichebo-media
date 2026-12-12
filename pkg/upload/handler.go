@@ -225,7 +225,7 @@ func (h *Handler) CompleteUpload(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	fi, _ := f.Stat()
-	if err := h.uploadStore.PutObject(context.Background(), objectKey, f, fi.Size()); err != nil {
+	if err := h.uploadStore.PutObject(context.Background(), objectKey, f, fi.Size(), "application/octet-stream"); err != nil {
 		http.Error(w, "upload to store failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}

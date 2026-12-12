@@ -59,9 +59,12 @@ func NewS3Store(cfg S3Config) (*S3Store, error) {
 
 // PutObject uploads body to the bucket at key.
 // size is used for the Content-Length header — pass -1 if unknown (chunked encoding).
+// contentType sets the Content-Type header; pass an empty string to let S3 default
+// to application/octet-stream (rarely what a browser or hls.js wants — prefer
+// storage.ContentTypeForKey(key) at the call site).
 // cacheControl sets the Cache-Control header on the object (e.g. "public, max-age=3600").
 // Pass an empty string to omit it.
-func (s *S3Store) PutObject(ctx context.Context, key string, body io.Reader, size int64, cacheControl ...string) error {
+func (s *S3Store) PutObject(ctx context.Context, key string, body io.Reader, size int64, contentType string, cacheControl ...string) error {
 	input := &s3.PutObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
@@ -69,6 +72,9 @@ func (s *S3Store) PutObject(ctx context.Context, key string, body io.Reader, siz
 	}
 	if size >= 0 {
 		input.ContentLength = aws.Int64(size)
+	}
+	if contentType != "" {
+		input.ContentType = aws.String(contentType)
 	}
 	if len(cacheControl) > 0 && cacheControl[0] != "" {
 		input.CacheControl = aws.String(cacheControl[0])

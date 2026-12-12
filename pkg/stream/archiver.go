@@ -83,7 +83,7 @@ func (a *Archiver) Archive(session *Session) {
 		return
 	}
 	fi, _ := f.Stat()
-	if err := a.deliveryStore.PutObject(ctx, archiveKey, f, fi.Size()); err != nil {
+	if err := a.deliveryStore.PutObject(ctx, archiveKey, f, fi.Size(), "video/mp4"); err != nil {
 		f.Close()
 		log.Printf("[archiver] upload archive: %v", err)
 		return

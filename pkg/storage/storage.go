@@ -6,20 +6,40 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 // UploadStore handles raw upload bucket operations.
 type UploadStore interface {
-	PutObject(ctx context.Context, key string, body io.Reader, size int64, cacheControl ...string) error
+	PutObject(ctx context.Context, key string, body io.Reader, size int64, contentType string, cacheControl ...string) error
 	DeleteObject(ctx context.Context, key string) error
 	GetPresignedURL(ctx context.Context, key string, expiry time.Duration) (string, error)
 }
 
 // DeliveryStore handles CDN-backed delivery bucket operations.
 type DeliveryStore interface {
-	PutObject(ctx context.Context, key string, body io.Reader, size int64, cacheControl ...string) error
+	PutObject(ctx context.Context, key string, body io.Reader, size int64, contentType string, cacheControl ...string) error
 	GetPublicURL(key string) string
+}
+
+// ContentTypeForKey returns the MIME type a delivered object should be
+// stored with, based on its key's extension. Getting this right matters:
+// browsers and hls.js both rely on it (a wrong or missing Content-Type is
+// why every object used to serve as application/octet-stream).
+func ContentTypeForKey(key string) string {
+	switch {
+	case strings.HasSuffix(key, ".m3u8"):
+		return "application/vnd.apple.mpegurl"
+	case strings.HasSuffix(key, ".ts"):
+		return "video/mp2t"
+	case strings.HasSuffix(key, ".jpg"), strings.HasSuffix(key, ".jpeg"):
+		return "image/jpeg"
+	case strings.HasSuffix(key, ".mp4"):
+		return "video/mp4"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 // LocalStore writes objects to disk. Used in local dev when no S3 credentials are set.
@@ -35,7 +55,7 @@ func NewLocalStore(baseDir string) (*LocalStore, error) {
 	return &LocalStore{baseDir: baseDir, cdnBaseURL: "file://" + baseDir}, nil
 }
 
-func (l *LocalStore) PutObject(_ context.Context, key string, body io.Reader, _ int64, _ ...string) error {
+func (l *LocalStore) PutObject(_ context.Context, key string, body io.Reader, _ int64, _ string, _ ...string) error {
 	dest := filepath.Join(l.baseDir, key)
 	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 		return err

@@ -20,7 +20,7 @@ func TestLocalStore_PutGetDelete(t *testing.T) {
 	key := "uploads/test-record/original.mp4"
 	data := []byte("fake video data")
 
-	if err := store.PutObject(context.Background(), key, bytes.NewReader(data), int64(len(data))); err != nil {
+	if err := store.PutObject(context.Background(), key, bytes.NewReader(data), int64(len(data)), "video/mp4"); err != nil {
 		t.Fatalf("PutObject: %v", err)
 	}
 
