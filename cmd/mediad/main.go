@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"log"
 	"net/http"
 	"os"
@@ -20,13 +21,18 @@ import (
 	"github.com/ichebo/media/pkg/webhook"
 )
 
-// withCORS wraps a handler with CORS headers scoped to a single allowed
-// origin, plus OPTIONS preflight handling. Only applied to the upload
-// routes (PUT/POST /engine/upload/...) — those are the only ones called
-// directly from a browser (Learn's lesson-authoring page, on
-// app.ichebo.org); every other /engine/ route is called server-to-server
-// (Django's webhook handlers, MediaMTX's hooks), which never needs CORS
-// because the browser is never the caller.
+// withCORS wraps a handler with CORS headers scoped to an allowed-origin
+// list, plus OPTIONS preflight handling. Only applied to the upload and
+// upload-portal routes — those are the only ones called directly from a
+// browser; every other /engine/ route is called server-to-server (Django's
+// webhook handlers, MediaMTX's hooks), which never needs CORS because the
+// browser is never the caller.
+//
+// An Origin that is not in the allow-list gets no Access-Control-Allow-Origin
+// header at all — previously this fell back to the first configured origin,
+// which would have made every other origin's preflight look "allowed" even
+// though the browser enforces the mismatch on the real response anyway. No
+// fallback keeps the header's meaning honest.
 func withCORS(allowedOriginsStr string, next http.HandlerFunc) http.HandlerFunc {
 	origins := strings.Split(allowedOriginsStr, ",")
 	for i := range origins {
@@ -35,22 +41,34 @@ func withCORS(allowedOriginsStr string, next http.HandlerFunc) http.HandlerFunc 
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		reqOrigin := r.Header.Get("Origin")
-		allowed := ""
 		for _, o := range origins {
-			if o == reqOrigin {
-				allowed = o
+			if o != "" && o == reqOrigin {
+				w.Header().Set("Access-Control-Allow-Origin", o)
 				break
 			}
 		}
-		if allowed == "" && len(origins) > 0 {
-			allowed = origins[0] // Fallback
-		}
-
-		w.Header().Set("Access-Control-Allow-Origin", allowed)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Chunk-Checksum")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Chunk-Checksum, Authorization")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next(w, r)
+	}
+}
+
+// requireAPIKey wraps a handler so it 401s unless the caller presents
+// "Authorization: Bearer <key>", compared in constant time. Applied to every
+// /engine/* route except /health and the browser-facing chunk PUT (which
+// cannot carry the key — see ReceiveChunk's registration in main for why an
+// unguessable upload_id, itself only ever issued behind this same check, is
+// that route's authorisation instead).
+func requireAPIKey(key string, next http.HandlerFunc) http.HandlerFunc {
+	expected := "Bearer " + key
+	return func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Get("Authorization")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		next(w, r)
@@ -148,10 +166,13 @@ func main() {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/health", health.Handler)
-	mux.HandleFunc("/engine/status", transcode.EngineStatusHandler(queue, cfg.WorkerCount))
+	mux.HandleFunc("/engine/status", requireAPIKey(cfg.DjangoAPIKey, transcode.EngineStatusHandler(queue, cfg.WorkerCount)))
 
-	// Upload portal — the browser-facing upload page served at /upload
-	// Wrapped in CORS so the token-validation redirect from app.ichebo.org works.
+	// Upload portal — the browser-facing upload page served at /upload.
+	// Not wrapped in requireAPIKey: a browser navigation to this page cannot
+	// carry an Authorization header at all. It is already authorised by its
+	// own signed, expiring token in the query string (VerifyToken), issued
+	// by Django's session-authenticated UploadPortalTokenView.
 	mux.HandleFunc("/upload", withCORS(cfg.CORSAllowedOrigin, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -163,62 +184,70 @@ func main() {
 	// Upload routes — wrapped in withCORS since these are called directly
 	// from the browser (see withCORS's doc comment for why the other
 	// /engine/ routes below are not).
-	mux.HandleFunc("/engine/upload/init", withCORS(cfg.CORSAllowedOrigin, func(w http.ResponseWriter, r *http.Request) {
+	//
+	// init and complete require the shared key like every other /engine/*
+	// route. The chunk PUT cannot carry it — a browser never has the server
+	// secret — so it is authorised instead by the upload_id itself: that ID
+	// is an unguessable UUID (crypto/rand via google/uuid) that only ever
+	// comes into existence from a successful, key-authenticated call to
+	// /engine/upload/init, and ReceiveChunk 404s on any ID it does not
+	// recognise (upload.Handler.ReceiveChunk via Registry.Get).
+	mux.HandleFunc("/engine/upload/init", withCORS(cfg.CORSAllowedOrigin, requireAPIKey(cfg.DjangoAPIKey, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		uploadHandler.InitUpload(w, r)
-	}))
+	})))
 	mux.HandleFunc("/engine/upload/", withCORS(cfg.CORSAllowedOrigin, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPut:
 			uploadHandler.ReceiveChunk(w, r)
 		case http.MethodPost:
-			uploadHandler.CompleteUpload(w, r)
+			requireAPIKey(cfg.DjangoAPIKey, uploadHandler.CompleteUpload)(w, r)
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
 	}))
 
 	// Stream routes
-	mux.HandleFunc("/engine/stream/start", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/engine/stream/start", requireAPIKey(cfg.DjangoAPIKey, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		streamHandler.Start(w, r)
-	})
-	mux.HandleFunc("/engine/stream/end", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/engine/stream/end", requireAPIKey(cfg.DjangoAPIKey, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		streamHandler.End(w, r)
-	})
-	mux.HandleFunc("/engine/stream/active", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/engine/stream/active", requireAPIKey(cfg.DjangoAPIKey, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		streamHandler.Active(w, r)
-	})
+	}))
 
 	// Transcode routes
-	mux.HandleFunc("/engine/transcode", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/engine/transcode", requireAPIKey(cfg.DjangoAPIKey, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		transcodeHandler.StartTranscode(w, r)
-	})
-	mux.HandleFunc("/engine/transcode/", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("/engine/transcode/", requireAPIKey(cfg.DjangoAPIKey, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		transcodeHandler.JobStatus(w, r)
-	})
+	}))
 
 	// ── Server ───────────────────────────────────────────────────────────────
 	srv := &http.Server{
