@@ -150,6 +150,7 @@ func main() {
 		cfg.FFmpegPath,
 		cfg.TempDir,
 		webhookClient,
+		cfg.LocalMode,
 	)
 	pool.Start()
 	log.Printf("[mediad] started %d transcode workers", cfg.WorkerCount)

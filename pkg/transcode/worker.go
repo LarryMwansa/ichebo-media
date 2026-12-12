@@ -33,6 +33,7 @@ type WorkerPool struct {
 	ffmpegPath    string
 	tempDir       string
 	webhookCli    *webhook.Client
+	localMode     bool // true: a missing ffmpeg stubs the output. false: it fails the job.
 }
 
 func NewWorkerPool(
@@ -43,15 +44,17 @@ func NewWorkerPool(
 	ffmpegPath string,
 	tempDir string,
 	webhookCli *webhook.Client,
+	localMode bool,
 ) *WorkerPool {
 	return &WorkerPool{
-		count:        count,
-		queue:        queue,
-		uploadStore:  uploadStore,
+		count:         count,
+		queue:         queue,
+		uploadStore:   uploadStore,
 		deliveryStore: deliveryStore,
-		ffmpegPath:   ffmpegPath,
-		tempDir:      tempDir,
-		webhookCli:   webhookCli,
+		ffmpegPath:    ffmpegPath,
+		tempDir:       tempDir,
+		webhookCli:    webhookCli,
+		localMode:     localMode,
 	}
 }
 
@@ -76,9 +79,15 @@ func (wp *WorkerPool) runWorker(id int) {
 func (wp *WorkerPool) process(job *Job) error {
 	job.SetStatus(StatusProcessing)
 
-	// Check FFmpeg availability. In local dev mode, stub out the transcode.
-	ffmpegAvail := wp.isFFmpegAvailable()
-	if !ffmpegAvail {
+	// Check FFmpeg availability. In local dev mode only, stub out the
+	// transcode — config.Validate() already refuses to start the server
+	// outside local mode if ffmpeg is missing, so this branch should be
+	// unreachable there; treated as a hard failure anyway rather than
+	// emitting the fake file:// stub URL to a real Django instance.
+	if !wp.isFFmpegAvailable() {
+		if !wp.localMode {
+			return fmt.Errorf("ffmpeg not available at %q outside local mode", wp.ffmpegPath)
+		}
 		log.Printf("[transcode] ffmpeg not available — stub mode for job %s", job.ID)
 		job.SetProgress(100)
 		job.SetStatus(StatusComplete)
