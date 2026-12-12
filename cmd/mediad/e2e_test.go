@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,6 +167,10 @@ func TestEndToEnd_LocalMode_UploadTranscodeCallback(t *testing.T) {
 		if payload.ThumbnailURL == "" {
 			t.Error("expected a non-empty thumbnail_url")
 		}
+		if payload.MP4URL == "" {
+			t.Fatal("expected a non-empty mp4_url")
+		}
+		assertMP4PlaysWithFaststart(t, ffmpegPath, strings.TrimPrefix(payload.MP4URL, "file://"))
 		// duration_seconds may legitimately be 0 for this tiny synthetic
 		// clip if ffprobe can't read a sensible duration from it; only
 		// check it is present in the decoded struct (always true for int),
@@ -194,4 +199,56 @@ func generateTinyClip(t *testing.T, ffmpegPath string) []byte {
 		t.Fatalf("read generated clip: %v", err)
 	}
 	return data
+}
+
+// assertMP4PlaysWithFaststart checks that the MP4 at mp4Path has an h264
+// video stream and an aac audio stream (ffprobe), and that it is
+// faststart — the moov atom appears before mdat in the file, which is what
+// -movflags +faststart produces and what lets browsers start playback
+// before the whole file downloads.
+func assertMP4PlaysWithFaststart(t *testing.T, ffmpegPath, mp4Path string) {
+	t.Helper()
+
+	ffprobePath := strings.TrimSuffix(ffmpegPath, "ffmpeg") + "ffprobe"
+	out, err := exec.Command(
+		ffprobePath, "-v", "error",
+		"-show_entries", "stream=codec_name,codec_type",
+		"-of", "csv=p=0",
+		mp4Path,
+	).Output()
+	if err != nil {
+		t.Fatalf("ffprobe mp4: %v", err)
+	}
+	streams := string(out)
+	if !strings.Contains(streams, "h264") {
+		t.Errorf("expected an h264 video stream in mp4, got streams:\n%s", streams)
+	}
+	if !strings.Contains(streams, "aac") {
+		t.Errorf("expected an aac audio stream in mp4, got streams:\n%s", streams)
+	}
+
+	data, err := os.ReadFile(mp4Path)
+	if err != nil {
+		t.Fatalf("read mp4: %v", err)
+	}
+	moovIdx := findAtom(data, "moov")
+	mdatIdx := findAtom(data, "mdat")
+	if moovIdx < 0 || mdatIdx < 0 {
+		t.Fatalf("mp4 missing moov or mdat atom (moov=%d, mdat=%d)", moovIdx, mdatIdx)
+	}
+	if moovIdx > mdatIdx {
+		t.Errorf("expected moov atom before mdat (faststart), got moov at %d, mdat at %d", moovIdx, mdatIdx)
+	}
+}
+
+// findAtom returns the byte offset of an MP4 box's 4-char type tag (as it
+// appears 4 bytes into the box, after the box's 4-byte size field), or -1.
+func findAtom(data []byte, fourCC string) int {
+	tag := []byte(fourCC)
+	for i := 4; i+4 <= len(data); i++ {
+		if string(data[i:i+4]) == string(tag) {
+			return i - 4
+		}
+	}
+	return -1
 }
