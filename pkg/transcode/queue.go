@@ -35,6 +35,7 @@ type Job struct {
 	// webhook delivery itself was lost (e.g. Django was briefly unreachable).
 	VideoURL        string
 	ThumbnailURL    string
+	MP4URL          string
 	DurationSeconds int
 
 	mu sync.Mutex
@@ -63,12 +64,14 @@ func (j *Job) SetError(err string) {
 }
 
 // SetOutput records the transcode result so a later status poll can recover
-// it even if the push webhook to Django never arrived.
-func (j *Job) SetOutput(videoURL, thumbnailURL string, durationSeconds int) {
+// it even if the push webhook to Django never arrived. mp4URL is empty when
+// the MP4 rendition failed — that failure does not fail the whole job.
+func (j *Job) SetOutput(videoURL, thumbnailURL, mp4URL string, durationSeconds int) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.VideoURL = videoURL
 	j.ThumbnailURL = thumbnailURL
+	j.MP4URL = mp4URL
 	j.DurationSeconds = durationSeconds
 }
 
@@ -82,7 +85,7 @@ func (j *Job) ToRow() state.JobRow {
 		ID: j.ID, UploadID: j.UploadID, RecordID: j.RecordID, TenantID: j.TenantID, Title: j.Title,
 		RawObjectKey: j.RawObjectKey, Profiles: profiles, Status: j.Status, ProgressPct: j.ProgressPct,
 		Error: j.Error, CreatedAt: j.CreatedAt, CompletedAt: j.CompletedAt,
-		VideoURL: j.VideoURL, ThumbnailURL: j.ThumbnailURL, DurationSeconds: j.DurationSeconds,
+		VideoURL: j.VideoURL, ThumbnailURL: j.ThumbnailURL, MP4URL: j.MP4URL, DurationSeconds: j.DurationSeconds,
 	}
 }
 
@@ -94,7 +97,7 @@ func JobFromRow(row state.JobRow) *Job {
 		ID: row.ID, UploadID: row.UploadID, RecordID: row.RecordID, TenantID: row.TenantID, Title: row.Title,
 		RawObjectKey: row.RawObjectKey, Profiles: profiles, Status: row.Status, ProgressPct: row.ProgressPct,
 		Error: row.Error, CreatedAt: row.CreatedAt, CompletedAt: row.CompletedAt,
-		VideoURL: row.VideoURL, ThumbnailURL: row.ThumbnailURL, DurationSeconds: row.DurationSeconds,
+		VideoURL: row.VideoURL, ThumbnailURL: row.ThumbnailURL, MP4URL: row.MP4URL, DurationSeconds: row.DurationSeconds,
 	}
 }
 
@@ -108,6 +111,7 @@ func (j *Job) Snapshot() JobSnapshot {
 		Error:           j.Error,
 		VideoURL:        j.VideoURL,
 		ThumbnailURL:    j.ThumbnailURL,
+		MP4URL:          j.MP4URL,
 		DurationSeconds: j.DurationSeconds,
 	}
 }
@@ -119,6 +123,7 @@ type JobSnapshot struct {
 	Error           string `json:"error,omitempty"`
 	VideoURL        string `json:"video_url,omitempty"`
 	ThumbnailURL    string `json:"thumbnail_url,omitempty"`
+	MP4URL          string `json:"mp4_url,omitempty"`
 	DurationSeconds int    `json:"duration_seconds,omitempty"`
 }
 

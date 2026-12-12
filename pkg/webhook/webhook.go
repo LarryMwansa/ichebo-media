@@ -17,6 +17,7 @@ type TranscodeCompletePayload struct {
 	Status          string           `json:"status"`
 	VideoURL        string           `json:"video_url"`
 	ThumbnailURL    string           `json:"thumbnail_url"`
+	MP4URL          string           `json:"mp4_url,omitempty"`
 	DurationSeconds int              `json:"duration_seconds"`
 	QualityVariants []QualityVariant `json:"quality_variants"`
 	FileSizeBytes   int64            `json:"file_size_bytes"`

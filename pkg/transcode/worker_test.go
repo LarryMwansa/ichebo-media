@@ -51,7 +51,7 @@ func TestNotifyDjango_QualityVariantsIsEmptySliceNotNull(t *testing.T) {
 	wp := NewWorkerPool(1, NewQueue(1), nil, nil, "ffmpeg", t.TempDir(), webhookCli, true, nil)
 	job := &Job{ID: "j3", RecordID: "rec3", Status: StatusComplete}
 
-	wp.notifyDjango(job, "https://video.example/index.m3u8", "https://video.example/thumb.jpg", 42)
+	wp.notifyDjango(job, "https://video.example/index.m3u8", "https://video.example/thumb.jpg", "https://video.example/video.mp4", 42)
 
 	if !strings.Contains(body, `"quality_variants":[]`) {
 		t.Fatalf("expected quality_variants to serialize as [], got body: %s", body)

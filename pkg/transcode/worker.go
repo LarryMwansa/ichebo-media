@@ -25,6 +25,11 @@ type s3Downloader interface {
 	DownloadToWriter(ctx context.Context, key string, w io.Writer) error
 }
 
+// deliveryCacheControl is applied to every object uploaded to the delivery
+// store (HLS manifests/segments, thumbnails, the plain MP4 rendition) —
+// these are content-addressed by record ID and never mutated in place.
+const deliveryCacheControl = "public, max-age=31536000, immutable"
+
 // WorkerPool runs workerCount goroutines pulling jobs from q.
 type WorkerPool struct {
 	count         int
@@ -85,7 +90,7 @@ func (wp *WorkerPool) runWorker(id int) {
 			job.SetError(err.Error())
 			job.SetStatus(StatusFailed)
 			wp.persist(job)
-			wp.notifyDjango(job, "", "", 0)
+			wp.notifyDjango(job, "", "", "", 0)
 		}
 	}
 }
@@ -107,9 +112,9 @@ func (wp *WorkerPool) process(job *Job) error {
 		job.SetProgress(100)
 		job.SetStatus(StatusComplete)
 		stubURL := "file:///tmp/ichebo-media/stub-video.m3u8"
-		job.SetOutput(stubURL, "", 0)
+		job.SetOutput(stubURL, "", "", 0)
 		wp.persist(job)
-		wp.notifyDjango(job, stubURL, "", 0)
+		wp.notifyDjango(job, stubURL, "", "", 0)
 		return nil
 	}
 
@@ -154,14 +159,43 @@ func (wp *WorkerPool) process(job *Job) error {
 
 	job.SetProgress(85)
 
-	// Extract thumbnail.
+	// Extract and upload thumbnail. Non-fatal: thumbKey stays empty on any
+	// failure, and thumbURL is only ever set from a key that was actually
+	// stored (see below).
+	thumbKey := ""
 	thumbPath := filepath.Join(workDir, "thumbnail.jpg")
-	_ = wp.extractThumbnail(inputPath, thumbPath) // non-fatal
-
-	thumbKey := fmt.Sprintf("videos/%s/thumbnail.jpg", job.RecordID)
-	if f, err := os.Open(thumbPath); err == nil {
+	if err := wp.extractThumbnail(inputPath, thumbPath, durationSeconds); err != nil {
+		log.Printf("[transcode] thumbnail extraction failed for job %s: %v", job.ID, err)
+	} else if f, err := os.Open(thumbPath); err != nil {
+		log.Printf("[transcode] thumbnail open failed for job %s: %v", job.ID, err)
+	} else {
 		fi, _ := f.Stat()
-		_ = wp.deliveryStore.PutObject(context.Background(), thumbKey, f, fi.Size())
+		key := fmt.Sprintf("videos/%s/thumbnail.jpg", job.RecordID)
+		if err := wp.deliveryStore.PutObject(context.Background(), key, f, fi.Size(), storage.ContentTypeForKey(key), deliveryCacheControl); err != nil {
+			log.Printf("[transcode] thumbnail upload failed for job %s: %v", job.ID, err)
+		} else {
+			thumbKey = key
+		}
+		f.Close()
+	}
+
+	// Produce and upload a plain MP4 rendition — every browser plays MP4
+	// natively, unlike HLS, which needs hls.js and can be fragile. Non-fatal:
+	// mp4Key stays empty (and mp4_url is omitted from the callback) on failure.
+	mp4Key := ""
+	mp4Path := filepath.Join(workDir, "video.mp4")
+	if err := wp.transcodeMP4(inputPath, mp4Path, wp.hasVideoStream(inputPath)); err != nil {
+		log.Printf("[transcode] mp4 rendition failed for job %s: %v", job.ID, err)
+	} else if f, err := os.Open(mp4Path); err != nil {
+		log.Printf("[transcode] mp4 open failed for job %s: %v", job.ID, err)
+	} else {
+		fi, _ := f.Stat()
+		key := fmt.Sprintf("videos/%s/video.mp4", job.RecordID)
+		if err := wp.deliveryStore.PutObject(context.Background(), key, f, fi.Size(), storage.ContentTypeForKey(key), deliveryCacheControl); err != nil {
+			log.Printf("[transcode] mp4 upload failed for job %s: %v", job.ID, err)
+		} else {
+			mp4Key = key
+		}
 		f.Close()
 	}
 
@@ -186,6 +220,7 @@ func (wp *WorkerPool) process(job *Job) error {
 	if err := wp.deliveryStore.PutObject(
 		context.Background(), masterKey,
 		strings.NewReader(masterManifest), int64(len(masterManifest)),
+		storage.ContentTypeForKey(masterKey), deliveryCacheControl,
 	); err != nil {
 		return fmt.Errorf("upload master manifest: %w", err)
 	}
@@ -194,10 +229,17 @@ func (wp *WorkerPool) process(job *Job) error {
 	job.SetStatus(StatusComplete)
 
 	videoURL := wp.deliveryStore.GetPublicURL(masterKey)
-	thumbURL := wp.deliveryStore.GetPublicURL(thumbKey)
-	job.SetOutput(videoURL, thumbURL, durationSeconds)
+	thumbURL := ""
+	if thumbKey != "" {
+		thumbURL = wp.deliveryStore.GetPublicURL(thumbKey)
+	}
+	mp4URL := ""
+	if mp4Key != "" {
+		mp4URL = wp.deliveryStore.GetPublicURL(mp4Key)
+	}
+	job.SetOutput(videoURL, thumbURL, mp4URL, durationSeconds)
 	wp.persist(job)
-	wp.notifyDjango(job, videoURL, thumbURL, durationSeconds)
+	wp.notifyDjango(job, videoURL, thumbURL, mp4URL, durationSeconds)
 
 	return nil
 }
@@ -276,14 +318,95 @@ func (wp *WorkerPool) probeDuration(inputPath string) int {
 	return n
 }
 
-func (wp *WorkerPool) extractThumbnail(inputPath, thumbPath string) error {
+// extractThumbnail grabs a single frame as a JPEG. It seeks to
+// min(1s, duration/2) first — seeking to a fixed 10s past a short clip's end
+// produces an empty file — and falls back to the very first frame if that
+// attempt fails or yields nothing.
+func (wp *WorkerPool) extractThumbnail(inputPath, thumbPath string, durationSeconds int) error {
+	seek := 0.0
+	if durationSeconds > 0 {
+		seek = float64(durationSeconds) / 2
+		if seek > 1 {
+			seek = 1
+		}
+	}
+	if err := wp.runThumbnailExtract(inputPath, thumbPath, seek); err == nil && fileNonEmpty(thumbPath) {
+		return nil
+	}
+	if err := wp.runThumbnailExtract(inputPath, thumbPath, 0); err != nil {
+		return fmt.Errorf("ffmpeg thumbnail: %w", err)
+	}
+	if !fileNonEmpty(thumbPath) {
+		return fmt.Errorf("ffmpeg thumbnail: produced an empty file")
+	}
+	return nil
+}
+
+func (wp *WorkerPool) runThumbnailExtract(inputPath, thumbPath string, seekSeconds float64) error {
 	cmd := exec.Command(wp.ffmpegPath,
+		"-ss", fmt.Sprintf("%.3f", seekSeconds),
 		"-i", inputPath,
-		"-ss", "10",
 		"-frames:v", "1",
 		"-y", thumbPath,
 	)
 	return cmd.Run()
+}
+
+func fileNonEmpty(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Size() > 0
+}
+
+// hasVideoStream reports whether inputPath has at least one video stream
+// (false for audio-only sources, e.g. a podcast upload).
+func (wp *WorkerPool) hasVideoStream(inputPath string) bool {
+	out, err := exec.Command(
+		"ffprobe", "-v", "error",
+		"-select_streams", "v:0",
+		"-show_entries", "stream=codec_type",
+		"-of", "csv=p=0",
+		inputPath,
+	).Output()
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(out)) != ""
+}
+
+// transcodeMP4 produces a single plain MP4 rendition from the original
+// input, for browsers where HLS playback is unreliable: H.264 (yuv420p,
+// profile high) + AAC, capped at 1280x720 without upscaling, CRF ~23, with
+// -movflags +faststart so the moov atom is written before mdat. Audio-only
+// sources (hasVideo==false) get AAC audio only, no video stream.
+func (wp *WorkerPool) transcodeMP4(inputPath, outPath string, hasVideo bool) error {
+	var args []string
+	if hasVideo {
+		args = []string{
+			"-i", inputPath, "-y",
+			"-vf", "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+			"-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", "23",
+			"-c:a", "aac",
+			"-movflags", "+faststart",
+			outPath,
+		}
+	} else {
+		args = []string{
+			"-i", inputPath, "-y",
+			"-vn",
+			"-c:a", "aac",
+			outPath,
+		}
+	}
+	cmd := exec.Command(wp.ffmpegPath, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		tail := string(out)
+		if len(tail) > 2000 {
+			tail = tail[len(tail)-2000:]
+		}
+		return fmt.Errorf("ffmpeg mp4: %w: %s", err, tail)
+	}
+	return nil
 }
 
 func (wp *WorkerPool) uploadProfileOutput(recordID, profileName, outDir string) error {
@@ -299,7 +422,7 @@ func (wp *WorkerPool) uploadProfileOutput(recordID, profileName, outDir string) 
 		}
 		defer f.Close()
 		fi, _ := f.Stat()
-		return wp.deliveryStore.PutObject(context.Background(), key, f, fi.Size())
+		return wp.deliveryStore.PutObject(context.Background(), key, f, fi.Size(), storage.ContentTypeForKey(key), deliveryCacheControl)
 	})
 }
 
@@ -360,7 +483,7 @@ func (wp *WorkerPool) isFFmpegAvailable() bool {
 	return cmd.Run() == nil
 }
 
-func (wp *WorkerPool) notifyDjango(job *Job, videoURL, thumbURL string, duration int) {
+func (wp *WorkerPool) notifyDjango(job *Job, videoURL, thumbURL, mp4URL string, duration int) {
 	if wp.webhookCli == nil {
 		return
 	}
@@ -372,6 +495,7 @@ func (wp *WorkerPool) notifyDjango(job *Job, videoURL, thumbURL string, duration
 		Status:          job.Status,
 		VideoURL:        videoURL,
 		ThumbnailURL:    thumbURL,
+		MP4URL:          mp4URL,
 		DurationSeconds: duration,
 		// Empty slice, not nil: Django expects JSON [] here, not null, even
 		// though mediad does not yet report per-quality variant URLs.
