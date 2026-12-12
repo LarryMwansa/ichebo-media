@@ -13,6 +13,7 @@ import (
 
 	"github.com/ichebo/media/pkg/config"
 	"github.com/ichebo/media/pkg/health"
+	"github.com/ichebo/media/pkg/state"
 	"github.com/ichebo/media/pkg/storage"
 	"github.com/ichebo/media/pkg/stream"
 	"github.com/ichebo/media/pkg/transcode"
@@ -75,6 +76,46 @@ func requireAPIKey(key string, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// restoreState reloads upload sessions and transcode jobs from stateDB on
+// boot. A job already StatusComplete or StatusFailed is loaded only for
+// status lookups; one left StatusQueued or StatusProcessing is reset to
+// StatusQueued and re-enqueued, since whatever worker goroutine might have
+// been handling it no longer exists.
+func restoreState(stateDB *state.DB, registry *upload.Registry, queue *transcode.Queue) {
+	sessions, err := stateDB.LoadUploadSessions()
+	if err != nil {
+		log.Printf("[mediad] load upload sessions: %v", err)
+	}
+	for _, row := range sessions {
+		registry.Restore(row)
+	}
+	if len(sessions) > 0 {
+		log.Printf("[mediad] restored %d upload session(s)", len(sessions))
+	}
+
+	jobs, err := stateDB.LoadJobs()
+	if err != nil {
+		log.Printf("[mediad] load transcode jobs: %v", err)
+	}
+	requeued := 0
+	for _, row := range jobs {
+		job := transcode.JobFromRow(row)
+		if job.Status == transcode.StatusQueued || job.Status == transcode.StatusProcessing {
+			job.SetStatus(transcode.StatusQueued)
+			if err := queue.Enqueue(job); err != nil {
+				log.Printf("[mediad] re-queue job %s: %v", job.ID, err)
+				continue
+			}
+			requeued++
+		} else {
+			queue.Load(job)
+		}
+	}
+	if len(jobs) > 0 {
+		log.Printf("[mediad] restored %d transcode job(s), %d re-queued", len(jobs), requeued)
+	}
+}
+
 func main() {
 	cfg := config.Load()
 	if err := cfg.Validate(); err != nil {
@@ -131,6 +172,14 @@ func main() {
 		webhookClient = webhook.NewClient(cfg.DjangoWebhookURL, cfg.DjangoAPIKey, cfg.DjangoCallbackPath)
 	}
 
+	// ── Persisted state — upload sessions and transcode jobs survive a
+	// restart (deploy, crash, OOM) instead of vanishing from memory. ────────
+	stateDB, err := state.Open(cfg.StateDBPath)
+	if err != nil {
+		log.Fatalf("[mediad] state db: %v", err)
+	}
+	defer stateDB.Close()
+
 	// ── Stream session registry + archiver ──────────────────────────────────
 	streamRegistry := stream.NewRegistry()
 	streamArchiver := stream.NewArchiver(deliveryStore, cfg.FFmpegPath, cfg.TempDir, webhookClient)
@@ -138,7 +187,7 @@ func main() {
 
 	// ── Upload registry ──────────────────────────────────────────────────────
 	registry := upload.NewRegistry()
-	uploadHandler := upload.NewHandler(registry, uploadStore, cfg.TempDir)
+	uploadHandler := upload.NewHandler(registry, uploadStore, cfg.TempDir, stateDB)
 
 	// ── Transcode queue + worker pool ────────────────────────────────────────
 	queue := transcode.NewQueue(100)
@@ -151,11 +200,19 @@ func main() {
 		cfg.TempDir,
 		webhookClient,
 		cfg.LocalMode,
+		stateDB,
 	)
+
+	// Restore upload sessions and transcode jobs persisted before a prior
+	// restart. Jobs left queued/processing are re-queued (reset to queued —
+	// nothing is still actively "processing" them after a restart); complete
+	// and failed jobs are loaded for status lookups only, not re-run.
+	restoreState(stateDB, registry, queue)
+
 	pool.Start()
 	log.Printf("[mediad] started %d transcode workers", cfg.WorkerCount)
 
-	transcodeHandler := transcode.NewHandler(queue)
+	transcodeHandler := transcode.NewHandler(queue, stateDB)
 
 	// ── Upload portal ─────────────────────────────────────────────────────────
 	portalHandler := uploadportal.NewHandler(uploadportal.Config{

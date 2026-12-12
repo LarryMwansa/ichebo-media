@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/ichebo/media/pkg/state"
 )
 
 const (
@@ -70,6 +72,32 @@ func (j *Job) SetOutput(videoURL, thumbnailURL string, durationSeconds int) {
 	j.DurationSeconds = durationSeconds
 }
 
+// ToRow returns the persistable snapshot of this job, for state.DB.
+func (j *Job) ToRow() state.JobRow {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	profiles := make([]string, len(j.Profiles))
+	copy(profiles, j.Profiles)
+	return state.JobRow{
+		ID: j.ID, UploadID: j.UploadID, RecordID: j.RecordID, TenantID: j.TenantID, Title: j.Title,
+		RawObjectKey: j.RawObjectKey, Profiles: profiles, Status: j.Status, ProgressPct: j.ProgressPct,
+		Error: j.Error, CreatedAt: j.CreatedAt, CompletedAt: j.CompletedAt,
+		VideoURL: j.VideoURL, ThumbnailURL: j.ThumbnailURL, DurationSeconds: j.DurationSeconds,
+	}
+}
+
+// JobFromRow reconstructs a Job from a persisted row exactly as it was.
+func JobFromRow(row state.JobRow) *Job {
+	profiles := make([]string, len(row.Profiles))
+	copy(profiles, row.Profiles)
+	return &Job{
+		ID: row.ID, UploadID: row.UploadID, RecordID: row.RecordID, TenantID: row.TenantID, Title: row.Title,
+		RawObjectKey: row.RawObjectKey, Profiles: profiles, Status: row.Status, ProgressPct: row.ProgressPct,
+		Error: row.Error, CreatedAt: row.CreatedAt, CompletedAt: row.CompletedAt,
+		VideoURL: row.VideoURL, ThumbnailURL: row.ThumbnailURL, DurationSeconds: row.DurationSeconds,
+	}
+}
+
 func (j *Job) Snapshot() JobSnapshot {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -119,6 +147,15 @@ func (q *Queue) Enqueue(job *Job) error {
 	default:
 		return fmt.Errorf("queue full — try again later")
 	}
+}
+
+// Load records a job for status lookups (GET /engine/transcode/{id}/status)
+// without dispatching it to a worker — for a terminal (complete/failed) job
+// restored from state.DB on boot, where re-running it would be wrong.
+func (q *Queue) Load(job *Job) {
+	q.mu.Lock()
+	q.jobs[job.ID] = job
+	q.mu.Unlock()
 }
 
 func (q *Queue) Get(id string) (*Job, error) {

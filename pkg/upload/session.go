@@ -3,6 +3,8 @@ package upload
 import (
 	"fmt"
 	"sync"
+
+	"github.com/ichebo/media/pkg/state"
 )
 
 const defaultChunkSize = 5 * 1024 * 1024 // 5 MB
@@ -37,6 +39,21 @@ func (s *Session) ChecksumFor(n int) (string, bool) {
 	defer s.mu.Unlock()
 	c, ok := s.Received[n]
 	return c, ok
+}
+
+// ToRow returns the persistable snapshot of this session, for state.DB.
+func (s *Session) ToRow() state.UploadSessionRow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	received := make(map[int]string, len(s.Received))
+	for k, v := range s.Received {
+		received[k] = v
+	}
+	return state.UploadSessionRow{
+		ID: s.ID, RecordID: s.RecordID, TenantID: s.TenantID, Filename: s.Filename,
+		FileSizeBytes: s.FileSizeBytes, ChunkSize: s.ChunkSize, TotalChunks: s.TotalChunks,
+		TempDir: s.TempDir, Received: received,
+	}
 }
 
 // Registry holds active upload sessions in memory.
@@ -86,4 +103,24 @@ func (r *Registry) Delete(id string) {
 	r.mu.Lock()
 	delete(r.sessions, id)
 	r.mu.Unlock()
+}
+
+// Restore reconstructs a Session from a persisted row (state.DB) exactly as
+// it was — including already-received chunks — instead of recomputing
+// TotalChunks from scratch, and inserts it into the registry. Used on boot
+// to recover sessions that survived a restart.
+func (r *Registry) Restore(row state.UploadSessionRow) *Session {
+	received := make(map[int]string, len(row.Received))
+	for k, v := range row.Received {
+		received[k] = v
+	}
+	s := &Session{
+		ID: row.ID, RecordID: row.RecordID, TenantID: row.TenantID, Filename: row.Filename,
+		FileSizeBytes: row.FileSizeBytes, ChunkSize: row.ChunkSize, TotalChunks: row.TotalChunks,
+		TempDir: row.TempDir, Received: received,
+	}
+	r.mu.Lock()
+	r.sessions[s.ID] = s
+	r.mu.Unlock()
+	return s
 }

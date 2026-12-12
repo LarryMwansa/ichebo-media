@@ -2,19 +2,23 @@ package transcode
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/ichebo/media/pkg/state"
 )
 
 type Handler struct {
 	queue *Queue
+	store *state.DB // optional: nil disables persistence (e.g. in tests)
 }
 
-func NewHandler(queue *Queue) *Handler {
-	return &Handler{queue: queue}
+func NewHandler(queue *Queue, store *state.DB) *Handler {
+	return &Handler{queue: queue, store: store}
 }
 
 type TranscodeRequest struct {
@@ -57,10 +61,20 @@ func (h *Handler) StartTranscode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	h.persist(job)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	json.NewEncoder(w).Encode(TranscodeResponse{JobID: job.ID})
+}
+
+func (h *Handler) persist(job *Job) {
+	if h.store == nil {
+		return
+	}
+	if err := h.store.SaveJob(job.ToRow()); err != nil {
+		log.Printf("[transcode] persist job %s failed: %v", job.ID, err)
+	}
 }
 
 func (h *Handler) JobStatus(w http.ResponseWriter, r *http.Request) {

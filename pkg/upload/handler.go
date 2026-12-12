@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ichebo/media/pkg/state"
 	"github.com/ichebo/media/pkg/storage"
 )
 
@@ -22,20 +24,43 @@ type Handler struct {
 	registry    *Registry
 	uploadStore storage.UploadStore
 	tempDir     string
+	store       *state.DB // optional: nil disables persistence (e.g. in tests)
 }
 
-func NewHandler(registry *Registry, uploadStore storage.UploadStore, tempDir string) *Handler {
-	return &Handler{registry: registry, uploadStore: uploadStore, tempDir: tempDir}
+func NewHandler(registry *Registry, uploadStore storage.UploadStore, tempDir string, store *state.DB) *Handler {
+	return &Handler{registry: registry, uploadStore: uploadStore, tempDir: tempDir, store: store}
+}
+
+// persist saves the session's current state, logging rather than failing
+// the request if the write itself fails — a lost persistence write degrades
+// restart-survival for this one session, which is strictly better than
+// failing an otherwise-successful upload step over it.
+func (h *Handler) persist(s *Session) {
+	if h.store == nil {
+		return
+	}
+	if err := h.store.SaveUploadSession(s.ToRow()); err != nil {
+		log.Printf("[upload] persist session %s failed: %v", s.ID, err)
+	}
+}
+
+func (h *Handler) forget(id string) {
+	if h.store == nil {
+		return
+	}
+	if err := h.store.DeleteUploadSession(id); err != nil {
+		log.Printf("[upload] forget session %s failed: %v", id, err)
+	}
 }
 
 // InitRequest is the body for POST /engine/upload/init.
 type InitRequest struct {
-	Filename        string `json:"filename"`
-	FileSizeBytes   int64  `json:"file_size_bytes"`
-	ContentType     string `json:"content_type"`
-	TenantID        string `json:"tenant_id"`
-	RecordID        string `json:"record_id"`
-	ChunkSizeBytes  int64  `json:"chunk_size_bytes"`
+	Filename       string `json:"filename"`
+	FileSizeBytes  int64  `json:"file_size_bytes"`
+	ContentType    string `json:"content_type"`
+	TenantID       string `json:"tenant_id"`
+	RecordID       string `json:"record_id"`
+	ChunkSizeBytes int64  `json:"chunk_size_bytes"`
 }
 
 type InitResponse struct {
@@ -62,6 +87,7 @@ func (h *Handler) InitUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not create temp dir", http.StatusInternalServerError)
 		return
 	}
+	h.persist(session)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(InitResponse{
@@ -123,6 +149,7 @@ func (h *Handler) ReceiveChunk(w http.ResponseWriter, r *http.Request) {
 	}
 
 	session.MarkReceived(n, checksum)
+	h.persist(session)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(ChunkResponse{Received: true, Checksum: checksum})
@@ -206,6 +233,7 @@ func (h *Handler) CompleteUpload(w http.ResponseWriter, r *http.Request) {
 	// Clean up.
 	os.RemoveAll(session.TempDir)
 	h.registry.Delete(uploadID)
+	h.forget(uploadID)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(CompleteResponse{RawObjectKey: objectKey})

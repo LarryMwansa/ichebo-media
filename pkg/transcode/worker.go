@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ichebo/media/pkg/hls"
+	"github.com/ichebo/media/pkg/state"
 	"github.com/ichebo/media/pkg/storage"
 	"github.com/ichebo/media/pkg/webhook"
 )
@@ -33,7 +34,8 @@ type WorkerPool struct {
 	ffmpegPath    string
 	tempDir       string
 	webhookCli    *webhook.Client
-	localMode     bool // true: a missing ffmpeg stubs the output. false: it fails the job.
+	localMode     bool      // true: a missing ffmpeg stubs the output. false: it fails the job.
+	store         *state.DB // optional: nil disables persistence (e.g. in tests)
 }
 
 func NewWorkerPool(
@@ -45,6 +47,7 @@ func NewWorkerPool(
 	tempDir string,
 	webhookCli *webhook.Client,
 	localMode bool,
+	store *state.DB,
 ) *WorkerPool {
 	return &WorkerPool{
 		count:         count,
@@ -55,6 +58,16 @@ func NewWorkerPool(
 		tempDir:       tempDir,
 		webhookCli:    webhookCli,
 		localMode:     localMode,
+		store:         store,
+	}
+}
+
+func (wp *WorkerPool) persist(job *Job) {
+	if wp.store == nil {
+		return
+	}
+	if err := wp.store.SaveJob(job.ToRow()); err != nil {
+		log.Printf("[transcode] persist job %s failed: %v", job.ID, err)
 	}
 }
 
@@ -71,6 +84,7 @@ func (wp *WorkerPool) runWorker(id int) {
 			log.Printf("[worker %d] job %s failed: %v", id, job.ID, err)
 			job.SetError(err.Error())
 			job.SetStatus(StatusFailed)
+			wp.persist(job)
 			wp.notifyDjango(job, "", "", 0)
 		}
 	}
@@ -78,6 +92,7 @@ func (wp *WorkerPool) runWorker(id int) {
 
 func (wp *WorkerPool) process(job *Job) error {
 	job.SetStatus(StatusProcessing)
+	wp.persist(job)
 
 	// Check FFmpeg availability. In local dev mode only, stub out the
 	// transcode — config.Validate() already refuses to start the server
@@ -93,6 +108,7 @@ func (wp *WorkerPool) process(job *Job) error {
 		job.SetStatus(StatusComplete)
 		stubURL := "file:///tmp/ichebo-media/stub-video.m3u8"
 		job.SetOutput(stubURL, "", 0)
+		wp.persist(job)
 		wp.notifyDjango(job, stubURL, "", 0)
 		return nil
 	}
@@ -180,6 +196,7 @@ func (wp *WorkerPool) process(job *Job) error {
 	videoURL := wp.deliveryStore.GetPublicURL(masterKey)
 	thumbURL := wp.deliveryStore.GetPublicURL(thumbKey)
 	job.SetOutput(videoURL, thumbURL, durationSeconds)
+	wp.persist(job)
 	wp.notifyDjango(job, videoURL, thumbURL, durationSeconds)
 
 	return nil
