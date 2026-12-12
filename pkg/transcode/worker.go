@@ -373,6 +373,9 @@ func (wp *WorkerPool) notifyDjango(job *Job, videoURL, thumbURL string, duration
 		VideoURL:        videoURL,
 		ThumbnailURL:    thumbURL,
 		DurationSeconds: duration,
+		// Empty slice, not nil: Django expects JSON [] here, not null, even
+		// though mediad does not yet report per-quality variant URLs.
+		QualityVariants: []webhook.QualityVariant{},
 	}
 	if err := wp.webhookCli.NotifyTranscodeComplete(payload); err != nil {
 		log.Printf("[worker] webhook notify failed for job %s: %v", job.ID, err)
