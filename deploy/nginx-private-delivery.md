@@ -17,10 +17,12 @@ The secret lives in the nginx config on the video server and in the app's enviro
 # 1. Private keys are never reachable through the public bucket alias.
 location ^~ /media/private/ { return 404; }
 
-# 2. Signed, expiring delivery.
+# 2. Signed, expiring delivery. The key lives in a root-only file (mode 600) that holds
+#    one line:  set $ichebo_private_key "<key>";   and is included in the server block:
+include /etc/nginx/ichebo-private-key.conf;
 location /p/ {
     secure_link          $arg_md5,$arg_expires;
-    secure_link_md5      "$secure_link_expires$uri REPLACE_WITH_SECRET";
+    secure_link_md5      "$secure_link_expires$uri $ichebo_private_key";
     if ($secure_link = "")  { return 403; }
     if ($secure_link = "0") { return 410; }
 
