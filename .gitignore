@@ -1,0 +1,4 @@
+mediad
+*.test
+.env
+/data/
