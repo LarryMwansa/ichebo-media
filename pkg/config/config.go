@@ -13,6 +13,7 @@ type Config struct {
 	Port               string
 	UploadBucket       string
 	DeliveryBucket     string
+	PrivateBaseURL     string // MEDIA_PRIVATE_BASE_URL: signed-delivery base for members-only video
 	S3Endpoint         string
 	S3Region           string
 	S3AccessKey        string
@@ -88,6 +89,7 @@ func Load() *Config {
 		Port:               port,
 		UploadBucket:       os.Getenv("MEDIA_UPLOAD_BUCKET"),
 		DeliveryBucket:     os.Getenv("MEDIA_DELIVERY_BUCKET"),
+		PrivateBaseURL:     os.Getenv("MEDIA_PRIVATE_BASE_URL"),
 		S3Endpoint:         s3Endpoint,
 		S3Region:           os.Getenv("MEDIA_S3_REGION"),
 		S3AccessKey:        os.Getenv("MEDIA_S3_ACCESS_KEY"),

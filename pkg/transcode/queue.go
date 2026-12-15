@@ -29,6 +29,7 @@ type Job struct {
 	Error        string
 	CreatedAt    time.Time
 	CompletedAt  *time.Time
+	Visibility   string // "public" (default) or "private" (MP4 only, signed delivery)
 
 	// Output — set once the job completes. Mirrors what the webhook payload
 	// carries, so a status poll can fully reconcile a record even if the
@@ -86,6 +87,7 @@ func (j *Job) ToRow() state.JobRow {
 		RawObjectKey: j.RawObjectKey, Profiles: profiles, Status: j.Status, ProgressPct: j.ProgressPct,
 		Error: j.Error, CreatedAt: j.CreatedAt, CompletedAt: j.CompletedAt,
 		VideoURL: j.VideoURL, ThumbnailURL: j.ThumbnailURL, MP4URL: j.MP4URL, DurationSeconds: j.DurationSeconds,
+		Visibility: j.Visibility,
 	}
 }
 
@@ -98,6 +100,7 @@ func JobFromRow(row state.JobRow) *Job {
 		RawObjectKey: row.RawObjectKey, Profiles: profiles, Status: row.Status, ProgressPct: row.ProgressPct,
 		Error: row.Error, CreatedAt: row.CreatedAt, CompletedAt: row.CompletedAt,
 		VideoURL: row.VideoURL, ThumbnailURL: row.ThumbnailURL, MP4URL: row.MP4URL, DurationSeconds: row.DurationSeconds,
+		Visibility: row.Visibility,
 	}
 }
 

@@ -27,6 +27,9 @@ type DeliveryStore interface {
 // stored with, based on its key's extension. Getting this right matters:
 // browsers and hls.js both rely on it (a wrong or missing Content-Type is
 // why every object used to serve as application/octet-stream).
+// PrivatePrefix marks delivery keys that must never be publicly readable.
+const PrivatePrefix = "private/"
+
 func ContentTypeForKey(key string) string {
 	switch {
 	case strings.HasSuffix(key, ".m3u8"):
@@ -84,10 +87,10 @@ func (l *LocalStore) GetPublicURL(key string) string {
 // S3Config holds credentials for production S3/Hetzner storage.
 // The actual S3 client is constructed by NewS3Store in s3.go (requires aws-sdk-go-v2).
 type S3Config struct {
-	Endpoint    string
-	Region      string
-	AccessKey   string
-	SecretKey   string
-	Bucket      string
-	CDNBaseURL  string
+	Endpoint   string
+	Region     string
+	AccessKey  string
+	SecretKey  string
+	Bucket     string
+	CDNBaseURL string
 }

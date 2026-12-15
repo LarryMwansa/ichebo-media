@@ -55,6 +55,7 @@ type JobRow struct {
 	ThumbnailURL    string
 	MP4URL          string
 	DurationSeconds int
+	Visibility      string // "public" (default) or "private"
 }
 
 // DB wraps the SQLite connection used for persistence.
@@ -116,6 +117,12 @@ func Open(path string) (*DB, error) {
 	`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("state: create transcode_jobs: %w", err)
+	}
+	// Forward migration: visibility column (public by default).
+	if _, err := db.Exec(`ALTER TABLE transcode_jobs ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'`); err != nil &&
+		!strings.Contains(err.Error(), "duplicate column") {
+		db.Close()
+		return nil, fmt.Errorf("state: add visibility column: %w", err)
 	}
 	// Defensive forward migration for a table created before mp4_url existed.
 	// SQLite has no "ADD COLUMN IF NOT EXISTS"; ignore the "duplicate column"
@@ -208,18 +215,18 @@ func (d *DB) SaveJob(row JobRow) error {
 	_, err = d.sql.Exec(`
 		INSERT INTO transcode_jobs
 			(id, upload_id, record_id, tenant_id, title, raw_object_key, profiles_json,
-			 status, progress_pct, error, created_at, completed_at, video_url, thumbnail_url, mp4_url, duration_seconds)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 status, progress_pct, error, created_at, completed_at, video_url, thumbnail_url, mp4_url, duration_seconds, visibility)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			upload_id=excluded.upload_id, record_id=excluded.record_id, tenant_id=excluded.tenant_id,
 			title=excluded.title, raw_object_key=excluded.raw_object_key, profiles_json=excluded.profiles_json,
 			status=excluded.status, progress_pct=excluded.progress_pct, error=excluded.error,
 			created_at=excluded.created_at, completed_at=excluded.completed_at,
 			video_url=excluded.video_url, thumbnail_url=excluded.thumbnail_url, mp4_url=excluded.mp4_url,
-			duration_seconds=excluded.duration_seconds
+			duration_seconds=excluded.duration_seconds, visibility=excluded.visibility
 	`, row.ID, row.UploadID, row.RecordID, row.TenantID, row.Title, row.RawObjectKey, string(profilesJSON),
 		row.Status, row.ProgressPct, row.Error, row.CreatedAt.Format(time.RFC3339), completedAt,
-		row.VideoURL, row.ThumbnailURL, row.MP4URL, row.DurationSeconds)
+		row.VideoURL, row.ThumbnailURL, row.MP4URL, row.DurationSeconds, visibilityOrPublic(row.Visibility))
 	if err != nil {
 		return fmt.Errorf("state: save job %s: %w", row.ID, err)
 	}
@@ -230,7 +237,7 @@ func (d *DB) SaveJob(row JobRow) error {
 func (d *DB) LoadJobs() ([]JobRow, error) {
 	rows, err := d.sql.Query(`
 		SELECT id, upload_id, record_id, tenant_id, title, raw_object_key, profiles_json,
-		       status, progress_pct, error, created_at, completed_at, video_url, thumbnail_url, mp4_url, duration_seconds
+		       status, progress_pct, error, created_at, completed_at, video_url, thumbnail_url, mp4_url, duration_seconds, visibility
 		FROM transcode_jobs
 	`)
 	if err != nil {
@@ -245,7 +252,7 @@ func (d *DB) LoadJobs() ([]JobRow, error) {
 		var completedAt sql.NullString
 		if err := rows.Scan(&row.ID, &row.UploadID, &row.RecordID, &row.TenantID, &row.Title,
 			&row.RawObjectKey, &profilesJSON, &row.Status, &row.ProgressPct, &row.Error,
-			&createdAt, &completedAt, &row.VideoURL, &row.ThumbnailURL, &row.MP4URL, &row.DurationSeconds); err != nil {
+			&createdAt, &completedAt, &row.VideoURL, &row.ThumbnailURL, &row.MP4URL, &row.DurationSeconds, &row.Visibility); err != nil {
 			return nil, fmt.Errorf("state: scan job: %w", err)
 		}
 		if err := json.Unmarshal([]byte(profilesJSON), &row.Profiles); err != nil {
@@ -262,4 +269,11 @@ func (d *DB) LoadJobs() ([]JobRow, error) {
 		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+func visibilityOrPublic(v string) string {
+	if v == "private" {
+		return v
+	}
+	return "public"
 }

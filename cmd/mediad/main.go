@@ -202,6 +202,7 @@ func main() {
 		cfg.LocalMode,
 		stateDB,
 	)
+	pool.SetPrivateBaseURL(cfg.PrivateBaseURL)
 
 	// Restore upload sessions and transcode jobs persisted before a prior
 	// restart. Jobs left queued/processing are re-queued (reset to queued —

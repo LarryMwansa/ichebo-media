@@ -21,6 +21,7 @@ type TranscodeCompletePayload struct {
 	DurationSeconds int              `json:"duration_seconds"`
 	QualityVariants []QualityVariant `json:"quality_variants"`
 	FileSizeBytes   int64            `json:"file_size_bytes"`
+	Visibility      string           `json:"visibility,omitempty"`
 }
 
 // QualityVariant describes one quality level in the transcode result.

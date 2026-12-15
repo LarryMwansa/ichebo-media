@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -83,7 +84,11 @@ func (s *S3Store) PutObject(ctx context.Context, key string, body io.Reader, siz
 	// Set ACL to public-read for delivery bucket objects so HLS segments
 	// are accessible without authentication. For the upload bucket (raw files),
 	// this is a no-op — the bucket policy restricts access anyway.
-	input.ACL = types.ObjectCannedACLPublicRead
+	// Keys under private/ are never public: they are reachable only through
+	// the signed-address location on the web server.
+	if !strings.HasPrefix(key, PrivatePrefix) {
+		input.ACL = types.ObjectCannedACLPublicRead
+	}
 
 	_, err := s.client.PutObject(ctx, input)
 	if err != nil {
