@@ -28,6 +28,9 @@ type TranscodeRequest struct {
 	TenantID        string   `json:"tenant_id"`
 	Title           string   `json:"title"`
 	QualityProfiles []string `json:"quality_profiles"`
+	// Visibility is "public" (default: HLS + MP4, open addresses) or "private"
+	// (MP4 + thumbnail only, delivered through signed, expiring addresses).
+	Visibility string `json:"visibility"`
 }
 
 type TranscodeResponse struct {
@@ -45,7 +48,16 @@ func (h *Handler) StartTranscode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Visibility == "" {
+		req.Visibility = "public"
+	}
+	if req.Visibility != "public" && req.Visibility != "private" {
+		http.Error(w, `visibility must be "public" or "private"`, http.StatusBadRequest)
+		return
+	}
+
 	job := &Job{
+		Visibility:   req.Visibility,
 		ID:           uuid.New().String(),
 		UploadID:     req.UploadID,
 		RecordID:     req.RecordID,

@@ -41,6 +41,18 @@ type WorkerPool struct {
 	webhookCli    *webhook.Client
 	localMode     bool      // true: a missing ffmpeg stubs the output. false: it fails the job.
 	store         *state.DB // optional: nil disables persistence (e.g. in tests)
+	privateBase   string    // public base address of the signed-delivery location, e.g. https://video.example/p
+}
+
+// SetPrivateBaseURL enables private (members-only) jobs. Without it a private
+// job fails with a clear message rather than being published openly.
+func (wp *WorkerPool) SetPrivateBaseURL(base string) {
+	wp.privateBase = strings.TrimRight(base, "/")
+}
+
+// privateURL turns a private/ delivery key into the unsigned address the app signs.
+func (wp *WorkerPool) privateURL(key string) string {
+	return wp.privateBase + "/" + strings.TrimPrefix(key, storage.PrivatePrefix)
 }
 
 func NewWorkerPool(
@@ -128,6 +140,10 @@ func (wp *WorkerPool) process(job *Job) error {
 	inputPath := filepath.Join(workDir, "input"+filepath.Ext(job.RawObjectKey))
 	if err := wp.downloadFromStore(job.RawObjectKey, inputPath); err != nil {
 		return fmt.Errorf("download raw file: %w", err)
+	}
+
+	if job.Visibility == "private" {
+		return wp.processPrivate(job, workDir, inputPath)
 	}
 
 	// Determine which profiles to run.
@@ -500,6 +516,7 @@ func (wp *WorkerPool) notifyDjango(job *Job, videoURL, thumbURL, mp4URL string, 
 		// Empty slice, not nil: Django expects JSON [] here, not null, even
 		// though mediad does not yet report per-quality variant URLs.
 		QualityVariants: []webhook.QualityVariant{},
+		Visibility:      job.Visibility,
 	}
 	if err := wp.webhookCli.NotifyTranscodeComplete(payload); err != nil {
 		log.Printf("[worker] webhook notify failed for job %s: %v", job.ID, err)
@@ -556,4 +573,56 @@ func parseFFmpegProgress(r io.Reader, totalSeconds int) <-chan int {
 		}
 	}()
 	return ch
+}
+
+// processPrivate makes a members-only video: one MP4 and a thumbnail, stored
+// under private/ and reported as unsigned addresses (the app signs them for
+// each viewer). No HLS: a signature covers one file, and HLS is many.
+func (wp *WorkerPool) processPrivate(job *Job, workDir, inputPath string) error {
+	if wp.privateBase == "" {
+		return fmt.Errorf("private delivery is not configured (MEDIA_PRIVATE_BASE_URL)")
+	}
+	durationSeconds := wp.probeDuration(inputPath)
+	job.SetProgress(10)
+
+	mp4Path := filepath.Join(workDir, "video.mp4")
+	if err := wp.transcodeMP4(inputPath, mp4Path, wp.hasVideoStream(inputPath)); err != nil {
+		return fmt.Errorf("mp4 rendition: %w", err)
+	}
+	f, err := os.Open(mp4Path)
+	if err != nil {
+		return fmt.Errorf("open mp4: %w", err)
+	}
+	fi, _ := f.Stat()
+	mp4Key := fmt.Sprintf("%svideos/%s/video.mp4", storage.PrivatePrefix, job.RecordID)
+	err = wp.deliveryStore.PutObject(context.Background(), mp4Key, f, fi.Size(), storage.ContentTypeForKey(mp4Key), "private, max-age=3600")
+	f.Close()
+	if err != nil {
+		return fmt.Errorf("upload mp4: %w", err)
+	}
+	job.SetProgress(85)
+
+	thumbURL := ""
+	thumbPath := filepath.Join(workDir, "thumbnail.jpg")
+	if err := wp.extractThumbnail(inputPath, thumbPath, durationSeconds); err != nil {
+		log.Printf("[transcode] thumbnail extraction failed for job %s: %v", job.ID, err)
+	} else if tf, err := os.Open(thumbPath); err == nil {
+		tfi, _ := tf.Stat()
+		thumbKey := fmt.Sprintf("%svideos/%s/thumbnail.jpg", storage.PrivatePrefix, job.RecordID)
+		if err := wp.deliveryStore.PutObject(context.Background(), thumbKey, tf, tfi.Size(), storage.ContentTypeForKey(thumbKey), "private, max-age=3600"); err != nil {
+			log.Printf("[transcode] thumbnail upload failed for job %s: %v", job.ID, err)
+		} else {
+			thumbURL = wp.privateURL(thumbKey)
+		}
+		tf.Close()
+	}
+
+	mp4URL := wp.privateURL(mp4Key)
+	job.SetProgress(100)
+	job.SetStatus(StatusComplete)
+	// video_url mirrors the MP4: the app needs one playable address and there is no HLS.
+	job.SetOutput(mp4URL, thumbURL, mp4URL, durationSeconds)
+	wp.persist(job)
+	wp.notifyDjango(job, mp4URL, thumbURL, mp4URL, durationSeconds)
+	return nil
 }

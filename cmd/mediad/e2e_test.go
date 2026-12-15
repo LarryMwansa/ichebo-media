@@ -24,7 +24,7 @@ import (
 	"github.com/ichebo/media/pkg/webhook"
 )
 
-func TestEndToEnd_LocalMode_UploadTranscodeCallback(t *testing.T) {
+func runEndToEnd(t *testing.T, visibility string) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg not found on PATH — skipping end-to-end transcode test")
@@ -63,6 +63,7 @@ func TestEndToEnd_LocalMode_UploadTranscodeCallback(t *testing.T) {
 	queue := transcode.NewQueue(10)
 	webhookCli := webhook.NewClient(fakeDjango.URL, "test-key")
 	pool := transcode.NewWorkerPool(1, queue, uploadStore, deliveryStore, ffmpegPath, tempDir, webhookCli, true, nil)
+	pool.SetPrivateBaseURL("https://video.test/p")
 	pool.Start()
 	transcodeHandler := transcode.NewHandler(queue, nil)
 
@@ -144,6 +145,7 @@ func TestEndToEnd_LocalMode_UploadTranscodeCallback(t *testing.T) {
 		TenantID:        "e2e-tenant",
 		Title:           "End to end test clip",
 		QualityProfiles: []string{"audio"},
+		Visibility:      visibility,
 	})
 	transcodeResp, err := http.Post(srv.URL+"/engine/transcode", "application/json", bytes.NewReader(transcodeBody))
 	if err != nil {
@@ -169,6 +171,21 @@ func TestEndToEnd_LocalMode_UploadTranscodeCallback(t *testing.T) {
 		}
 		if payload.MP4URL == "" {
 			t.Fatal("expected a non-empty mp4_url")
+		}
+		if visibility == "private" {
+			if !strings.HasPrefix(payload.MP4URL, "https://video.test/p/videos/e2e-record-1/") || payload.Visibility != "private" {
+				t.Errorf("private job must report unsigned private addresses, got %q (visibility %q)", payload.MP4URL, payload.Visibility)
+			}
+			if payload.VideoURL != payload.MP4URL || strings.Contains(payload.VideoURL, ".m3u8") {
+				t.Errorf("private job must not publish HLS, got video_url %q", payload.VideoURL)
+			}
+			if _, err := os.Stat(tempDir + "/delivery/private/videos/e2e-record-1/video.mp4"); err != nil {
+				t.Errorf("private mp4 must be stored under private/: %v", err)
+			}
+			if _, err := os.Stat(tempDir + "/delivery/videos/e2e-record-1/video.mp4"); err == nil {
+				t.Error("private video must not be stored in the public videos/ prefix")
+			}
+			return
 		}
 		assertMP4PlaysWithFaststart(t, ffmpegPath, strings.TrimPrefix(payload.MP4URL, "file://"))
 		// duration_seconds may legitimately be 0 for this tiny synthetic
@@ -252,3 +269,7 @@ func findAtom(data []byte, fourCC string) int {
 	}
 	return -1
 }
+
+func TestEndToEnd_LocalMode_UploadTranscodeCallback(t *testing.T) { runEndToEnd(t, "public") }
+
+func TestEndToEnd_LocalMode_UploadTranscodeCallbackPrivate(t *testing.T) { runEndToEnd(t, "private") }
