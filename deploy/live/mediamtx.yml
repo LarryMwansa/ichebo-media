@@ -1,0 +1,41 @@
+# MediaMTX for Ichebo live streaming (passthrough only: no transcoding, no recording).
+# Deploy to /etc/mediamtx/mediamtx.yml. Replace APP_HOST with the app's address (no secrets here).
+logLevel: info
+
+# Only RTMP in from OBS or a phone app. Everything else off.
+rtmp: yes
+rtmpAddress: :1935
+rtmpEncryption: "no"
+rtsp: no
+webrtc: no
+srt: no
+metrics: no
+api: yes
+apiAddress: 127.0.0.1:9997
+
+# Viewing goes through nginx on the same machine only.
+hls: yes
+hlsAddress: 127.0.0.1:8888
+hlsVariant: mpegts
+hlsSegmentCount: 7
+hlsSegmentDuration: 2s
+hlsAlwaysRemux: no
+hlsAllowOrigin: "*"
+
+# The app decides who may publish (the session's own key) and who may read (only nginx, over HLS).
+authMethod: http
+authHTTPAddress: https://APP_HOST/media/callbacks/live-auth/
+authHTTPExclude:
+  - action: api
+  - action: metrics
+  - action: pprof
+
+pathDefaults:
+  record: no
+  runOnReady: /opt/mediamtx/hook.sh start
+  runOnNotReady: /opt/mediamtx/hook.sh end
+
+paths:
+  # live/<session id>    = public live; private/<session id> = members-only live
+  "~^live/[0-9a-f-]{36}$": {}
+  "~^private/[0-9a-f-]{36}$": {}
