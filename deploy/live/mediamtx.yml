@@ -1,5 +1,7 @@
 # MediaMTX for Ichebo live streaming (passthrough only: no transcoding, no recording).
-# Deploy to /etc/mediamtx/mediamtx.yml. Replace APP_HOST with the app's address (no secrets here).
+# Deploy to /etc/mediamtx/mediamtx.yml. Written for and tested on MediaMTX v1.23.0.
+# Replace APP_HOST with the APP host that serves /media/callbacks/ (paraclete.ichebo.org), NOT the public host
+# ichebo.org: the public host redirects every non-public path, and MediaMTX treats a redirect as "refused".
 logLevel: info
 
 # Only RTMP in from OBS or a phone app. Everything else off.
@@ -9,6 +11,7 @@ rtmpEncryption: "no"
 rtsp: no
 webrtc: no
 srt: no
+moq: no                 # newer MediaMTX versions open this by default; keep only RTMP in
 metrics: no
 api: yes
 apiAddress: 127.0.0.1:9997
@@ -20,7 +23,7 @@ hlsVariant: mpegts
 hlsSegmentCount: 7
 hlsSegmentDuration: 2s
 hlsAlwaysRemux: no
-hlsAllowOrigin: "*"
+hlsAllowOrigins: ["*"]
 
 # The app decides who may publish (the session's own key) and who may read (only nginx, over HLS).
 authMethod: http
@@ -32,8 +35,8 @@ authHTTPExclude:
 
 pathDefaults:
   record: no
-  runOnReady: /opt/mediamtx/hook.sh start
-  runOnNotReady: /opt/mediamtx/hook.sh end
+  runOnAvailable: /opt/mediamtx/hook.sh start
+  runOnUnavailable: /opt/mediamtx/hook.sh end
 
 paths:
   # live/<session id>    = public live; private/<session id> = members-only live
