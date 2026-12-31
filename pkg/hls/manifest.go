@@ -24,19 +24,35 @@ func StandardProfiles() []Profile {
 	}
 }
 
+// videoCodecs is what every picture level is encoded as: H.264 High and AAC-LC. High@4.0 is declared as a ceiling for all levels.
+const videoCodecs = "avc1.640028,mp4a.40.2"
+
 // BuildMasterManifest constructs an HLS master playlist (.m3u8) from the given profiles.
 // Profiles must be ordered highest to lowest bandwidth.
+//
+// An audio-only level is left out whenever there is a picture level. A player that
+// finds itself on a slow connection would otherwise drop to it and give sound with no
+// picture. It is written only for a recording that has no picture at all.
 func BuildMasterManifest(profiles []Profile) string {
+	hasPicture := false
+	for _, p := range profiles {
+		if p.Name != "audio" {
+			hasPicture = true
+		}
+	}
 	var sb strings.Builder
 	sb.WriteString("#EXTM3U\n")
 	sb.WriteString("#EXT-X-VERSION:3\n\n")
 	for _, p := range profiles {
-		if p.Name == "audio" {
-			sb.WriteString(fmt.Sprintf("#EXT-X-STREAM-INF:BANDWIDTH=%d\n", p.Bandwidth))
-		} else {
+		switch {
+		case p.Name == "audio" && hasPicture:
+			continue
+		case p.Name == "audio":
+			sb.WriteString(fmt.Sprintf("#EXT-X-STREAM-INF:BANDWIDTH=%d,CODECS=\"mp4a.40.2\"\n", p.Bandwidth))
+		default:
 			sb.WriteString(fmt.Sprintf(
-				"#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%dx%d\n",
-				p.Bandwidth, p.Width, p.Height,
+				"#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%dx%d,CODECS=\"%s\"\n",
+				p.Bandwidth, p.Width, p.Height, videoCodecs,
 			))
 		}
 		sb.WriteString(p.Name + "/index.m3u8\n\n")
