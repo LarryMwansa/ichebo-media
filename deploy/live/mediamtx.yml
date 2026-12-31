@@ -19,9 +19,11 @@ apiAddress: 127.0.0.1:9997
 # Viewing goes through nginx on the same machine only.
 hls: yes
 hlsAddress: 127.0.0.1:8888
-hlsVariant: mpegts
+# Low-Latency HLS: about 1 to 7 seconds behind OBS (was 30+). OBS keyframe interval must be 2 s or less, bitrate 2500 Kbps.
+hlsVariant: lowLatency
 hlsSegmentCount: 7
-hlsSegmentDuration: 2s
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
 hlsAlwaysRemux: no
 hlsAllowOrigins: ["*"]
 
